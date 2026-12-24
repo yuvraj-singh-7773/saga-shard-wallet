@@ -1,52 +1,107 @@
-<div align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=2671E5&height=200&section=header&text=Saga%20Sharded%20Wallet&fontSize=50&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Enterprise-Grade%20Distributed%20Transactions&descAlignY=55&descAlign=50" alt="Header Banner" />
-</div>
+# Saga Sharded Wallet
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Java-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java"/>
-  <img src="https://img.shields.io/badge/Spring%20Boot-6DB33F?style=for-the-badge&logo=springboot&logoColor=white" alt="Spring Boot"/>
-  <img src="https://img.shields.io/badge/Architecture-Distributed_Systems-2671E5?style=for-the-badge" alt="Architecture"/>
-</p>
+A Spring Boot wallet backend that records transfers as a sequence of saga steps and routes data across two MySQL shards using Apache ShardingSphere JDBC.
 
-<h3 align="center">A Highly Scalable, Event-Driven Digital Wallet Backend</h3>
+## What is included
 
----
+- User and wallet creation
+- Wallet balance lookup, debit, and credit
+- Transfer initiation with a persisted transaction and saga instance
+- Source debit, destination credit, and transaction status steps
+- Saga step tracking and compensation logic
+- Sharding rules for users, wallets, transactions, and saga records
 
-> ### 👔 Executive Summary for Hiring Managers
-> **The Problem:** In a standard application, moving money from User A to User B is easy. But at an enterprise scale across multiple distributed servers, what happens if the server crashes *after* User A is charged, but *before* User B receives the money? 
-> 
-> **My Solution:** I engineered this backend to solve that exact problem. By implementing the **Saga Architecture Pattern** and **Database Sharding**, this system ensures:
-> * **Zero Data Loss:** Automated rollbacks guarantee financial integrity (Eventual Consistency).
-> * **Massive Scalability:** Sharded databases prevent bottlenecks during peak traffic.
-> * **Fault Isolation:** If one microservice goes down, the rest of the system survives.
-
----
-
-## 📐 Enterprise System Architecture
+## Transfer flow
 
 ```mermaid
-graph TD
-    %% Custom Styles
-    classDef gateway fill:#2b2d42,stroke:#8d99ae,stroke-width:2px,color:#fff,rx:5px,ry:5px;
-    classDef service fill:#00509d,stroke:#002855,stroke-width:2px,color:#fff,rx:5px,ry:5px;
-    classDef orchestrator fill:#d00000,stroke:#9d0208,stroke-width:2px,color:#fff,rx:5px,ry:5px;
-    classDef db fill:#023020,stroke:#01120b,stroke-width:2px,color:#fff,rx:5px,ry:5px;
-    classDef queue fill:#e0a96d,stroke:#5c4033,stroke-width:2px,color:#000,rx:5px,ry:5px;
-    
-    Client([📱 Client Application]) --> API[🌐 API Gateway]:::gateway
-    API -->|Init Transfer| Saga{⚙️ Saga Orchestrator}:::orchestrator
-    
-    subgraph Event-Driven Microservices Layer
-        Saga -->|1. Emit Debit Event| EventBus[🔀 Async Event Bus]:::queue
-        EventBus --> ServiceA[💳 Wallet Service A]:::service
-        EventBus --> ServiceB[💳 Wallet Service B]:::service
-    end
-    
-    subgraph Distributed Data Layer
-        ServiceA --> DB1[(🗄️ DB Shard 1)]:::db
-        ServiceA --> DB2[(🗄️ DB Shard 2)]:::db
-        ServiceB --> DB1
-        ServiceB --> DB2
-    end
-    
-    Saga -.->|2. On Service Crash: Trigger Rollback| EventBus
+flowchart LR
+    Client --> API[Transaction API]
+    API --> Saga[Saga orchestrator]
+    Saga --> Debit[Debit source wallet]
+    Debit --> Credit[Credit destination wallet]
+    Credit --> Status[Update transaction status]
+    Saga -->|Failure| Compensate[Compensate completed steps]
+    Saga --> Sharding[ShardingSphere JDBC]
+    Sharding --> DB1[(shardwallet1)]
+    Sharding --> DB2[(shardwallet2)]
+```
+
+The transfer service executes the configured steps in order. If a step fails, the orchestrator attempts compensation. Review the step implementations and persisted statuses when investigating a failed transfer.
+
+## Getting started
+
+### Requirements
+
+- JDK 17
+- MySQL with two databases, `shardwallet1` and `shardwallet2`
+- The included Gradle wrapper
+
+### Run locally
+
+1. Start MySQL and create the databases.
+
+```sql
+CREATE DATABASE IF NOT EXISTS shardwallet1;
+CREATE DATABASE IF NOT EXISTS shardwallet2;
+```
+
+2. Review `src/main/resources/sharding.yml`. Configure the two JDBC URLs and database credentials for your environment. Keep local credentials out of commits.
+3. Run the application.
+
+```bash
+./gradlew bootRun
+```
+
+The HTTP server uses Spring Boot's default port [8080](http://localhost:8080) unless overridden. The datasource uses the ShardingSphere classpath configuration and Hibernate schema update is enabled.
+
+## API reference
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| POST | `/users` | Create a user |
+| GET | `/users/{id}` | Find a user |
+| GET | `/users/name?name={name}` | Find users by name |
+| POST | `/wallets` | Create a wallet for a user |
+| GET | `/wallets/{id}` | Get a wallet |
+| GET | `/wallets/{id}/balance` | Get a wallet balance |
+| POST | `/wallets/{userId}/debit` | Debit a user's wallet |
+| POST | `/wallets/{userId}/credit` | Credit a user's wallet |
+| POST | `/transactions` | Initiate a transfer saga |
+
+### Example transfer
+
+Create users and wallets first. Replace the IDs with IDs returned by your local instance and fund the source wallet before transferring.
+
+```bash
+curl -X POST http://localhost:8080/transactions \
+  -H 'Content-Type: application/json' \
+  -d '{"fromWalletId":1,"toWalletId":2,"amount":25.00,"description":"Demo transfer"}'
+```
+
+The response contains a `sagaInstanceId`. The transfer steps look up wallet IDs but update balances by user ID. Check the wallet and user IDs in your local data before testing transfers.
+
+## Sharding configuration
+
+The rules in `src/main/resources/sharding.yml` map logical tables to two data sources. Wallets use `user_id` for routing. Other configured tables use `id`. Review the inline expressions before changing shard count or routing keys.
+
+## Project layout
+
+```text
+src/main/java/com/example/shardedSagaWallet/
+  controller/       HTTP endpoints
+  entities/         Wallet, transaction and saga records
+  service/          Wallet and transfer operations
+  service/saga/     Orchestrator contracts and transfer steps
+  repository/       Persistence interfaces
+src/main/resources/sharding.yml  Shard routing
+```
+
+## Build
+
+```bash
+./gradlew compileJava
+./gradlew test
+./gradlew build
+```
+
+Tests that start the application may require both MySQL databases to be available.
